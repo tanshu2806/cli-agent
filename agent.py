@@ -26,7 +26,13 @@ PROVIDERS = {
     },
 }
 
-SYSTEM_PROMPT = "You are a helpful coding assistant running in a terminal."
+SYSTEM_PROMPT = """You are a coding agent working in the user's project folder.
+- Use list_dir and read_file to look before you answer or change anything.
+- Use edit_file for small changes and write_file for new files.
+- After changing code, run it and fix any errors.
+- If the user denies an action, do not retry it. Ask what they want.
+- Never claim something works unless you ran it.
+- Keep answers short."""
 ROOT = Path.cwd().resolve()
 MAX_STEPS = 10
 
