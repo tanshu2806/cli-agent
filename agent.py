@@ -1,8 +1,9 @@
-"""CLI agent with read_file, list_dir and write_file tools."""
+"""CLI agent with read_file, list_dir, write_file and run_command tools."""
 
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -66,6 +67,12 @@ TOOLS = [
         {"path": STRING, "content": STRING},
         ["path", "content"],
     ),
+    tool(
+        "run_command",
+        "Run a shell command from the project folder.",
+        {"command": STRING},
+        ["command"],
+    ),
 ]
 
 
@@ -115,6 +122,32 @@ def write_file(path, content):
     return f"Wrote {len(content)} characters to {path}"
 
 
+def run_command(command):
+    print(f"\nRUN: {command}")
+    if input("Allow command? (y/n) ").strip().lower() != "y":
+        return "User denied the command."
+    # don't hand your API keys to the command
+    secrets = {cfg["key"] for cfg in PROVIDERS.values()}
+    env = {k: v for k, v in os.environ.items() if k not in secrets}
+    try:
+        done = subprocess.run(
+            command,
+            shell=True,
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return "Error: command timed out after 60 seconds"
+    output = (done.stdout + done.stderr)[-10000:]  # keep the end, where errors are
+    print(output)
+    return f"Exit code: {done.returncode}\n{output}"
+
+
 def run_tool(name, arguments):
     try:
         args = json.loads(arguments or "{}")
@@ -124,6 +157,8 @@ def run_tool(name, arguments):
             return list_dir(args.get("path", "."))
         elif name == "write_file":
             return write_file(args["path"], args["content"])
+        elif name == "run_command":
+            return run_command(args["command"])
         return f"Error: unknown tool {name}"
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         return f"Error: bad arguments ({e})"
