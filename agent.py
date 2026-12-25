@@ -20,6 +20,7 @@ SYSTEM_PROMPT = """You are a coding agent working in the user's project folder.
 - Never claim something works unless you ran it.
 - Keep answers short."""
 MAX_STEPS = 10
+MAX_TURNS = 6  # how many of your messages to remember
 
 
 # ---------- agent loop ----------
@@ -75,6 +76,13 @@ def stream_reply(client, model, messages):
     if calls:
         message["tool_calls"] = calls
     return message, usage
+
+
+def trim_history(messages):
+    """Keep the system prompt and the last MAX_TURNS turns."""
+    starts = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    if len(starts) > MAX_TURNS:
+        del messages[1 : starts[-MAX_TURNS]]  # cut just before a user message
 
 
 def agent_turn(client, model, messages):
@@ -157,6 +165,8 @@ def main():
             print(f"Error: {e}")
             del messages[checkpoint:]  # undo the failed turn
             continue
+
+        trim_history(messages)
 
 
 if __name__ == "__main__":
