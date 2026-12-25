@@ -1,12 +1,15 @@
-"""Step 1-2: terminal chat with memory + switchable LLM providers."""
+"""CLI agent with read_file, list_dir and write_file tools."""
+
 import argparse
+import json
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI, OpenAIError
 
-load_dotenv()  # reads the .env file in the current folder
+load_dotenv()  # reads the .env file
 
 PROVIDERS = {
     "openai": {"base_url": None, "key": "OPENAI_API_KEY", "model": "OPENAI_MODEL"},
@@ -23,6 +26,127 @@ PROVIDERS = {
 }
 
 SYSTEM_PROMPT = "You are a helpful coding assistant running in a terminal."
+ROOT = Path.cwd().resolve()
+MAX_STEPS = 10
+
+
+def tool(name, description, properties, required):
+    """Build one tool description in the format the API expects."""
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+            },
+        },
+    }
+
+
+STRING = {"type": "string"}
+TOOLS = [
+    tool(
+        "read_file",
+        "Read a text file in the project folder.",
+        {"path": STRING},
+        ["path"],
+    ),
+    tool(
+        "list_dir",
+        "List a directory in the project folder (default '.').",
+        {"path": STRING},
+        [],
+    ),
+    tool(
+        "write_file",
+        "Create or overwrite a text file in the project folder.",
+        {"path": STRING, "content": STRING},
+        ["path", "content"],
+    ),
+]
+
+
+# ---------- tools ----------
+def is_allowed(target):
+    return target.is_relative_to(ROOT) and not target.name.lower().startswith(".env")
+
+
+def read_file(path):
+    target = (ROOT / path).resolve()
+    if not is_allowed(target):
+        return "Error: access denied"
+    try:
+        return target.read_text(encoding="utf-8")[:20000]
+    except (OSError, UnicodeDecodeError) as e:
+        return f"Error: {e}"
+
+
+def list_dir(path="."):
+    target = (ROOT / path).resolve()
+    if not target.is_relative_to(ROOT):
+        return "Error: access denied"
+    if not target.is_dir():
+        return f"Error: not a directory: {path}"
+    try:
+        entries = sorted(
+            f"{p.name}/" if p.is_dir() else p.name for p in target.iterdir()
+        )
+    except OSError as e:
+        return f"Error: {e}"
+    return "\n".join(entries) if entries else "(empty directory)"
+
+
+def write_file(path, content):
+    target = (ROOT / path).resolve()
+    if not is_allowed(target):
+        return "Error: access denied"
+    action = "OVERWRITE" if target.exists() else "CREATE"
+    print(f"\n{action} {target}\n---\n{content}\n---")
+    if input("Allow write? (y/n) ").strip().lower() != "y":
+        return "User denied the write."
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    except OSError as e:
+        return f"Error: {e}"
+    return f"Wrote {len(content)} characters to {path}"
+
+
+def run_tool(name, arguments):
+    try:
+        args = json.loads(arguments or "{}")
+        if name == "read_file":
+            return read_file(args["path"])
+        elif name == "list_dir":
+            return list_dir(args.get("path", "."))
+        elif name == "write_file":
+            return write_file(args["path"], args["content"])
+        return f"Error: unknown tool {name}"
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        return f"Error: bad arguments ({e})"
+
+
+# ---------- agent loop ----------
+def agent_turn(client, model, messages):
+    """Call the model repeatedly until it stops asking for tools."""
+    for _ in range(MAX_STEPS):
+        response = client.chat.completions.create(
+            model=model, messages=messages, tools=TOOLS
+        )
+        msg = response.choices[0].message
+        messages.append(msg.model_dump(exclude_none=True))
+        if not msg.tool_calls:
+            return msg.content or ""
+        for call in msg.tool_calls:
+            print(f"  [tool] {call.function.name}")
+            result = run_tool(call.function.name, call.function.arguments)
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id, "content": result}
+            )
+    return "Stopped: step limit reached."
 
 
 def main():
@@ -59,17 +183,20 @@ def main():
             break
         if not user:
             continue
-
-        messages.append({"role": "user", "content": user})
-        try:
-            response = client.chat.completions.create(model=model, messages=messages)
-        except OpenAIError as e:
-            print(f"Error: {e}")
-            messages.pop()  # drop the failed message
+        if user == "/clear":
+            del messages[1:]  # keep the system prompt
+            print("History cleared.")
             continue
 
-        reply = response.choices[0].message.content or ""
-        messages.append({"role": "assistant", "content": reply})
+        checkpoint = len(messages)
+        messages.append({"role": "user", "content": user})
+        try:
+            reply = agent_turn(client, model, messages)
+        except OpenAIError as e:
+            print(f"Error: {e}")
+            del messages[checkpoint:]  # undo the failed turn
+            continue
+
         print(f"\nai> {reply}")
 
 
