@@ -27,11 +27,17 @@ def stream_reply(client, model, messages):
     """Print the reply as it arrives and rebuild the full assistant message."""
     text, reasoning = "", ""
     calls, by_index = [], {}
+    usage = None
     stream = client.chat.completions.create(
-        model=model, messages=messages, tools=TOOLS, stream=True
+        model=model,
+        messages=messages,
+        tools=TOOLS,
+        stream=True,
+        stream_options={"include_usage": True},
     )
 
     for chunk in stream:
+        usage = chunk.usage or usage  # keep the latest count
         if not chunk.choices:
             continue
         delta = chunk.choices[0].delta
@@ -68,16 +74,20 @@ def stream_reply(client, model, messages):
         message["reasoning_content"] = reasoning
     if calls:
         message["tool_calls"] = calls
-    return message
+    return message, usage
 
 
 def agent_turn(client, model, messages):
     """Call the model repeatedly until it stops asking for tools."""
+    tokens_in = tokens_out = 0
     for _ in range(MAX_STEPS):
-        message = stream_reply(client, model, messages)
+        message, usage = stream_reply(client, model, messages)
         messages.append(message)
+        if usage:
+            tokens_in += usage.prompt_tokens or 0
+            tokens_out += usage.completion_tokens or 0
         if "tool_calls" not in message:
-            return
+            break
         for call in message["tool_calls"]:
             name = call["function"]["name"]
             print(f"  [tool] {name}")
@@ -85,7 +95,9 @@ def agent_turn(client, model, messages):
             messages.append(
                 {"role": "tool", "tool_call_id": call["id"], "content": result}
             )
-    print("Stopped: step limit reached.")
+    else:
+        print("Stopped: step limit reached.")
+    print(f"  [tokens] in: {tokens_in}, out: {tokens_out}")
 
 
 def main():

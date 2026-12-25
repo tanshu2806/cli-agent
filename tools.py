@@ -53,6 +53,12 @@ TOOLS = [
         ["path", "old", "new"],
     ),
     tool(
+        "search_files",
+        "Find lines containing some text (ignores case) in project files.",
+        {"query": STRING},
+        ["query"],
+    ),
+    tool(
         "run_command",
         "Run a shell command from the project folder.",
         {"command": STRING},
@@ -128,6 +134,33 @@ def edit_file(path, old, new):
     return f"Edited {path}"
 
 
+SKIP_DIRS = {".git", "venv", ".venv", "__pycache__", "node_modules"}
+
+
+def search_files(query):
+    if not query:
+        return "Error: empty query"
+    matches = []
+    for folder, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]  # don't enter these
+        for name in files:
+            path = Path(folder) / name
+            try:
+                if not is_allowed(path.resolve()) or path.stat().st_size > 1_000_000:
+                    continue
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue  # unreadable or binary file
+            for number, line in enumerate(lines, 1):
+                if query.lower() in line.lower():
+                    matches.append(
+                        f"{path.relative_to(ROOT)}:{number}: {line.strip()[:200]}"
+                    )
+                    if len(matches) == 50:
+                        return "\n".join(matches) + "\n(first 50 matches only)"
+    return "\n".join(matches) or "No matches found"
+
+
 def run_command(command):
     print(f"\nRUN: {command}")
     if input("Allow command? (y/n) ").strip().lower() != "y":
@@ -165,6 +198,8 @@ def run_tool(name, arguments):
             return write_file(args["path"], args["content"])
         elif name == "edit_file":
             return edit_file(args["path"], args["old"], args["new"])
+        elif name == "search_files":
+            return search_files(args["query"])
         elif name == "run_command":
             return run_command(args["command"])
         return f"Error: unknown tool {name}"
