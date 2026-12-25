@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
-from openai import OpenAI, OpenAIError
+from openai import OpenAI
 
 load_dotenv()  # reads the .env file
 
@@ -200,23 +200,69 @@ def run_tool(name, arguments):
 
 
 # ---------- agent loop ----------
+def stream_reply(client, model, messages):
+    """Print the reply as it arrives and rebuild the full assistant message."""
+    text, reasoning = "", ""
+    calls, by_index = [], {}
+    stream = client.chat.completions.create(
+        model=model, messages=messages, tools=TOOLS, stream=True
+    )
+
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        # DeepSeek thinking models send this and expect it back
+        reasoning += getattr(delta, "reasoning_content", None) or ""
+
+        if delta.content:
+            if not text:
+                print("\nai> ", end="")
+            print(delta.content, end="", flush=True)
+            text += delta.content
+
+        # tool calls arrive in pieces, so join them
+        for piece in delta.tool_calls or []:
+            data = piece.model_dump(exclude_none=True)
+            index = data.pop("index", None)
+            function = data.pop("function", {})
+            call = by_index.get(index)
+            if call is None or (
+                data.get("id") and call.get("id") not in (None, data["id"])
+            ):
+                call = {"type": "function", "function": {"name": "", "arguments": ""}}
+                calls.append(call)
+                by_index[index] = call
+            call.update(data)  # keeps id and any provider-specific fields
+            if function.get("name"):
+                call["function"]["name"] = function["name"]
+            call["function"]["arguments"] += function.get("arguments") or ""
+
+    if text:
+        print()
+    message = {"role": "assistant", "content": text}
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    if calls:
+        message["tool_calls"] = calls
+    return message
+
+
 def agent_turn(client, model, messages):
     """Call the model repeatedly until it stops asking for tools."""
     for _ in range(MAX_STEPS):
-        response = client.chat.completions.create(
-            model=model, messages=messages, tools=TOOLS
-        )
-        msg = response.choices[0].message
-        messages.append(msg.model_dump(exclude_none=True))
-        if not msg.tool_calls:
-            return msg.content or ""
-        for call in msg.tool_calls:
-            print(f"  [tool] {call.function.name}")
-            result = run_tool(call.function.name, call.function.arguments)
+        message = stream_reply(client, model, messages)
+        messages.append(message)
+        if "tool_calls" not in message:
+            return
+        for call in message["tool_calls"]:
+            name = call["function"]["name"]
+            print(f"  [tool] {name}")
+            result = run_tool(name, call["function"]["arguments"])
             messages.append(
-                {"role": "tool", "tool_call_id": call.id, "content": result}
+                {"role": "tool", "tool_call_id": call["id"], "content": result}
             )
-    return "Stopped: step limit reached."
+    print("Stopped: step limit reached.")
 
 
 def main():
@@ -261,13 +307,11 @@ def main():
         checkpoint = len(messages)
         messages.append({"role": "user", "content": user})
         try:
-            reply = agent_turn(client, model, messages)
-        except OpenAIError as e:
+            agent_turn(client, model, messages)
+        except Exception as e:  # also covers a dropped stream
             print(f"Error: {e}")
             del messages[checkpoint:]  # undo the failed turn
             continue
-
-        print(f"\nai> {reply}")
 
 
 if __name__ == "__main__":
