@@ -276,7 +276,9 @@ def main():
     if not api_key:
         sys.exit(f"Add {cfg['key']} to your .env file")
 
-    client = OpenAI(api_key=api_key, base_url=cfg["base_url"])
+    client = OpenAI(
+        api_key=api_key, base_url=cfg["base_url"], timeout=120, max_retries=1
+    )
 
     if args.list_models:
         for m in client.models.list():
@@ -287,7 +289,12 @@ def main():
     if not model:
         sys.exit(f"Add {cfg['model']} to .env (see --list-models)")
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    system = SYSTEM_PROMPT
+    notes = ROOT / "AGENT.md"
+    if notes.is_file():
+        system += "\n\nProject instructions:\n" + notes.read_text(encoding="utf-8")
+
+    messages = [{"role": "system", "content": system}]
     print(f"Chatting with {args.provider} ({model}). Type 'exit' to quit.")
 
     while True:
@@ -308,6 +315,10 @@ def main():
         messages.append({"role": "user", "content": user})
         try:
             agent_turn(client, model, messages)
+        except KeyboardInterrupt:
+            print("\nCancelled.")
+            del messages[checkpoint:]
+            continue
         except Exception as e:  # also covers a dropped stream
             print(f"Error: {e}")
             del messages[checkpoint:]  # undo the failed turn
